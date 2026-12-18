@@ -1,0 +1,228 @@
+name: "PiXX: Windows-Dateien signieren"
+description: >
+  Signiert .exe/.dll/.msi mit dem per Repository-Variable SIGN_PROVIDER
+  gewählten Anbieter (azure | sslcom | pfx | leer = unsigniert), immer mit
+  RFC-3161-Zeitstempel, und prüft danach mit "signtool verify /pa".
+  Austauschbar: der Bau-Workflow ruft nur diese Action auf.
+
+inputs:
+  provider:
+    description: "azure | sslcom | pfx | leer (= nicht signieren)"
+    required: false
+    default: ""
+  paths:
+    description: "Dateien oder Ordner (rekursiv), je Zeile eine Angabe, relativ zum Arbeitsverzeichnis"
+    required: true
+  exclude:
+    description: "Regulärer Ausdruck (PowerShell -match) für auszulassende Pfade, z. B. fertig signierte Treiber"
+    required: false
+    default: '\\drivers\\|\\usbmmidd_v2\\'
+  name:
+    description: "Kurzname dieses Durchgangs (für Dateinamen und Protokoll)"
+    required: false
+    default: "files"
+  description:
+    description: "Beschreibung in der Signatur"
+    required: false
+    default: "PiXX Fernwartung"
+  description-url:
+    description: "Adresse in der Signatur"
+    required: false
+    default: "https://www.pixx-media.de"
+  # --- azure (Azure Trusted Signing / Artifact Signing)
+  azure-tenant-id: { required: false, default: "" }
+  azure-client-id: { required: false, default: "" }
+  azure-client-secret: { required: false, default: "" }
+  azure-endpoint: { required: false, default: "" }
+  azure-account: { required: false, default: "" }
+  azure-profile: { required: false, default: "" }
+  # --- sslcom (SSL.com eSigner, CodeSignTool)
+  es-username: { required: false, default: "" }
+  es-password: { required: false, default: "" }
+  es-credential-id: { required: false, default: "" }
+  es-totp-secret: { required: false, default: "" }
+  es-environment: { required: false, default: "PROD" }
+  # --- pfx (klassisches Zertifikat, signtool)
+  pfx-base64: { required: false, default: "" }
+  pfx-password: { required: false, default: "" }
+  timestamp-url:
+    description: "RFC-3161-Zeitstempeldienst für pfx (azure und sslcom bringen ihren eigenen mit)"
+    required: false
+    default: "http://timestamp.digicert.com"
+
+outputs:
+  signed:
+    description: "true, wenn signiert wurde"
+    value: ${{ steps.collect.outputs.signed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Dateien sammeln
+      id: collect
+      shell: pwsh
+      env:
+        PROVIDER: ${{ inputs.provider }}
+        PATHS: ${{ inputs.paths }}
+        EXCLUDE: ${{ inputs.exclude }}
+        NAME: ${{ inputs.name }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $provider = "$env:PROVIDER".Trim().ToLowerInvariant()
+        if ($provider -notin @('', 'azure', 'sslcom', 'pfx')) {
+          throw "Unbekannter SIGN_PROVIDER '$provider' (erlaubt: azure, sslcom, pfx oder leer)."
+        }
+        $files = New-Object System.Collections.Generic.List[string]
+        foreach ($line in ("$env:PATHS" -split "`r?`n")) {
+          $p = $line.Trim()
+          if (-not $p) { continue }
+          if (-not (Test-Path -LiteralPath $p)) { throw "Pfad fehlt: $p" }
+          $item = Get-Item -LiteralPath $p
+          $candidates = if ($item.PSIsContainer) { Get-ChildItem -LiteralPath $item.FullName -Recurse -File } else { @($item) }
+          foreach ($f in $candidates) {
+            if ($f.Extension -notin @('.exe', '.dll', '.msi')) { continue }
+            if ($env:EXCLUDE -and ($f.FullName -match $env:EXCLUDE)) { continue }
+            $files.Add($f.FullName)
+          }
+        }
+        if ($files.Count -eq 0) { throw "Keine Dateien zum Signieren gefunden." }
+        $list = Join-Path $env:RUNNER_TEMP "sign-$env:NAME.txt"
+        $files | Set-Content -LiteralPath $list -Encoding utf8
+        Write-Host "Zu signieren ($($files.Count)):"
+        $files | ForEach-Object { Write-Host "  $_" }
+        "list=$list" >> $env:GITHUB_OUTPUT
+        "count=$($files.Count)" >> $env:GITHUB_OUTPUT
+        "provider=$provider" >> $env:GITHUB_OUTPUT
+        "signed=$(if ($provider) { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
+        # Mehrzeilige Ausgabe für die Azure-Action
+        $delim = "EOF_" + [guid]::NewGuid().ToString('N')
+        "files<<$delim" >> $env:GITHUB_OUTPUT
+        $files | ForEach-Object { $_ >> $env:GITHUB_OUTPUT }
+        $delim >> $env:GITHUB_OUTPUT
+        if (-not $provider) {
+          Write-Host "::warning title=Unsigniert::SIGN_PROVIDER ist leer – $($files.Count) Datei(en) bleiben UNSIGNIERT."
+        }
+
+    # ------------------------------------------------------------ azure
+    - name: Signieren (Azure Trusted Signing)
+      if: steps.collect.outputs.provider == 'azure'
+      uses: azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+      with:
+        azure-tenant-id: ${{ inputs.azure-tenant-id }}
+        azure-client-id: ${{ inputs.azure-client-id }}
+        azure-client-secret: ${{ inputs.azure-client-secret }}
+        endpoint: ${{ inputs.azure-endpoint }}
+        signing-account-name: ${{ inputs.azure-account }}
+        certificate-profile-name: ${{ inputs.azure-profile }}
+        files: ${{ steps.collect.outputs.files }}
+        file-digest: SHA256
+        timestamp-rfc3161: http://timestamp.acs.microsoft.com
+        timestamp-digest: SHA256
+        description: ${{ inputs.description }}
+        description-url: ${{ inputs.description-url }}
+        exclude-environment-credential: false
+        exclude-azure-cli-credential: true
+
+    # ------------------------------------------------------------ sslcom
+    - name: Für SSL.com bereitlegen
+      if: steps.collect.outputs.provider == 'sslcom'
+      id: stage
+      shell: pwsh
+      env:
+        LIST: ${{ steps.collect.outputs.list }}
+        NAME: ${{ inputs.name }}
+      run: |
+        # CodeSignTool signiert ganze Ordner (batch_sign, nicht rekursiv):
+        # Dateien flach mit laufender Nummer kopieren, Zuordnung merken.
+        $ErrorActionPreference = 'Stop'
+        $in = Join-Path $env:RUNNER_TEMP "sslcom-$env:NAME-in"
+        $out = Join-Path $env:RUNNER_TEMP "sslcom-$env:NAME-out"
+        Remove-Item -Recurse -Force $in, $out -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force -Path $in, $out | Out-Null
+        $map = @()
+        $i = 0
+        foreach ($f in Get-Content -LiteralPath $env:LIST) {
+          $i++
+          $flat = ('{0:D4}_' -f $i) + [IO.Path]::GetFileName($f)
+          Copy-Item -LiteralPath $f -Destination (Join-Path $in $flat)
+          $map += [pscustomobject]@{ flat = $flat; path = $f }
+        }
+        $map | ConvertTo-Json | Set-Content (Join-Path $env:RUNNER_TEMP "sslcom-$env:NAME-map.json") -Encoding utf8
+        "in=$in" >> $env:GITHUB_OUTPUT
+        "out=$out" >> $env:GITHUB_OUTPUT
+
+    - name: Signieren (SSL.com eSigner)
+      if: steps.collect.outputs.provider == 'sslcom'
+      uses: sslcom/esigner-codesign@cf5f6c1d38ad10f47e3ed9aca873f429b1a8d85b # v1.3.2
+      with:
+        command: batch_sign
+        username: ${{ inputs.es-username }}
+        password: ${{ inputs.es-password }}
+        credential_id: ${{ inputs.es-credential-id }}
+        totp_secret: ${{ inputs.es-totp-secret }}
+        dir_path: ${{ steps.stage.outputs.in }}
+        output_path: ${{ steps.stage.outputs.out }}
+        environment_name: ${{ inputs.es-environment }}
+        malware_block: false
+
+    - name: SSL.com-Ergebnis zurücklegen
+      if: steps.collect.outputs.provider == 'sslcom'
+      shell: pwsh
+      env:
+        OUT: ${{ steps.stage.outputs.out }}
+        NAME: ${{ inputs.name }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $map = Get-Content (Join-Path $env:RUNNER_TEMP "sslcom-$env:NAME-map.json") -Raw | ConvertFrom-Json
+        foreach ($m in @($map)) {
+          $signed = Join-Path $env:OUT $m.flat
+          if (-not (Test-Path -LiteralPath $signed)) { throw "SSL.com hat $($m.flat) nicht signiert zurückgegeben." }
+          Copy-Item -LiteralPath $signed -Destination $m.path -Force
+        }
+
+    # ------------------------------------------------------------ pfx
+    - name: Signieren (PFX mit signtool)
+      if: steps.collect.outputs.provider == 'pfx'
+      shell: pwsh
+      env:
+        LIST: ${{ steps.collect.outputs.list }}
+        PFX_BASE64: ${{ inputs.pfx-base64 }}
+        PFX_PASSWORD: ${{ inputs.pfx-password }}
+        TS_URL: ${{ inputs.timestamp-url }}
+        DESC: ${{ inputs.description }}
+        DESC_URL: ${{ inputs.description-url }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        if (-not $env:PFX_BASE64) { throw "Secret SIGN_PFX_BASE64 fehlt." }
+        $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+        if (-not $signtool) { throw "signtool.exe nicht gefunden." }
+        $pfx = Join-Path $env:RUNNER_TEMP ("sign-" + [guid]::NewGuid().ToString('N') + ".pfx")
+        try {
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+          foreach ($f in Get-Content -LiteralPath $env:LIST) {
+            & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:PFX_PASSWORD /tr $env:TS_URL /td SHA256 /d $env:DESC /du $env:DESC_URL $f
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign fehlgeschlagen: $f" }
+          }
+        } finally {
+          Remove-Item -Force $pfx -ErrorAction SilentlyContinue
+        }
+
+    # ------------------------------------------------------------ Prüfung
+    - name: Signaturen prüfen (signtool verify /pa, Zeitstempel)
+      if: steps.collect.outputs.provider != ''
+      shell: pwsh
+      env:
+        LIST: ${{ steps.collect.outputs.list }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+        if (-not $signtool) { throw "signtool.exe nicht gefunden." }
+        $bad = 0
+        foreach ($f in Get-Content -LiteralPath $env:LIST) {
+          & $signtool.FullName verify /pa $f | Out-Host
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Signatur ungültig: $f"; $bad++; continue }
+          $sig = Get-AuthenticodeSignature -LiteralPath $f
+          if (-not $sig.TimeStamperCertificate) { Write-Host "::error::Kein Zeitstempel: $f"; $bad++ }
+        }
+        if ($bad -gt 0) { throw "$bad Datei(en) ohne gültige Signatur oder ohne Zeitstempel." }
+        Write-Host "Alle Signaturen gültig und mit Zeitstempel."

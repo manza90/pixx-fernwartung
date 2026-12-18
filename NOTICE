@@ -1,0 +1,28 @@
+PiXX Fernwartung
+Copyright (C) 2026 PiXX Media, Manuel Zagler, Aschau am Inn
+https://github.com/manza90/pixx-fernwartung
+
+Dieses Programm ist eine angepasste Fassung von RustDesk.
+
+RustDesk
+Copyright (C) Purslane Tech Pte. Ltd. und die RustDesk-Mitwirkenden
+https://github.com/rustdesk/rustdesk
+Lizenz: GNU Affero General Public License, Version 3 (AGPL-3.0)
+
+Die Änderungen dieses Repositorys (patches/, .github/, tools/, branding/msi/)
+stehen ebenfalls unter der AGPL-3.0; Volltext in LICENSE. Der vollständige
+Quellcode einer veröffentlichten Fassung besteht aus RustDesk beim im
+Workflow genannten Tag (RUSTDESK_TAG) und diesem Repository beim
+Release-Tag. RustDesk bindet weitere quelloffene Komponenten ein (u. a.
+Flutter, FFmpeg, libvpx, libyuv, opus, libsodium); deren Lizenzen gelten
+unverändert und sind im RustDesk-Quellcode bzw. in den Lizenzhinweisen der
+jeweiligen Pakete aufgeführt.
+
+Marken: „RustDesk“ ist Name und Kennzeichen von Purslane Tech Pte. Ltd. und
+wird hier nur zur Angabe der Herkunft verwendet. PiXX Fernwartung ist kein
+Produkt von RustDesk und wird von dort weder unterstützt noch empfohlen.
+„PiXX Media“ und das PiXX-Logo (branding/icon.*, branding/logo.*) sind
+Kennzeichen von PiXX Media.
+
+Es besteht keine Gewährleistung, soweit gesetzlich zulässig (siehe LICENSE,
+Abschnitte 15 und 16).

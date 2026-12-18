@@ -1,0 +1,175 @@
+diff --git a/libs/portable/Cargo.toml b/libs/portable/Cargo.toml
+index 0127e0d..530a5fb 100644
+--- a/libs/portable/Cargo.toml
++++ b/libs/portable/Cargo.toml
+@@ -27,11 +27,11 @@ windows = { version = "0.61", features = [
+ native-windows-gui = {version = "1.0", default-features = false, features = ["animation-timer", "image-decoder"]}
+ 
+ [package.metadata.winres]
+-LegalCopyright = "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."
+-ProductName = "RustDesk"
+-OriginalFilename = "rustdesk.exe"
+-FileDescription = "RustDesk Remote Desktop"
+-#ProductVersion = ""
++LegalCopyright = "RustDesk © 2026 Purslane Tech Pte. Ltd. (AGPL-3.0); Anpassungen © 2026 PiXX Media"
++CompanyName = "PiXX Media"
++ProductName = "PiXX Fernwartung"
++OriginalFilename = "PiXX-Fernwartung.exe"
++FileDescription = "PiXX Fernwartung"
+ 
+ [target.'cfg(target_os="windows")'.build-dependencies]
+ winres = "0.1"
+diff --git a/libs/portable/src/main.rs b/libs/portable/src/main.rs
+index 34dff54..d3d3dec 100644
+--- a/libs/portable/src/main.rs
++++ b/libs/portable/src/main.rs
+@@ -229,7 +229,7 @@ fn is_windows_7() -> bool {
+     false
+ }
+ 
+-fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
++fn execute(path: PathBuf, args: Vec<String>, _ui: bool) -> Option<std::process::Child> {
+     println!("executing {}", path.display());
+     // setup env
+     let exe = std::env::current_exe().unwrap_or_default();
+@@ -260,7 +260,7 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
+ 
+     #[cfg(windows)]
+     if _ui {
+-        match _child {
++        match &_child {
+             Ok(child) => unsafe {
+                 winapi::um::winuser::AllowSetForegroundWindow(child.id() as u32);
+             },
+@@ -269,6 +269,7 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
+             }
+         }
+     }
++    _child.ok()
+ }
+ 
+ fn main() -> Result<(), String> {
+@@ -283,7 +284,13 @@ fn main() -> Result<(), String> {
+         }
+         i += 1;
+     }
+-    let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
++    // PiXX Fernwartung: "...-Setup.exe" startet wie "...install.exe" die Installation.
++    let click_setup = args.is_empty()
++        && (arg_exe.to_lowercase().ends_with("install.exe")
++            || arg_exe.to_lowercase().ends_with("setup.exe"));
++    // PiXX Fernwartung: einfacher Doppelklick auf die Schnellhilfe -> nach dem
++    // Beenden das Entpackverzeichnis wieder entfernen (soweit möglich).
++    let plain_start = args.is_empty() && !click_setup;
+     #[cfg(windows)]
+     let quick_support = args.is_empty() && win::is_quick_support_exe(&arg_exe);
+     #[cfg(not(windows))]
+@@ -298,6 +305,8 @@ fn main() -> Result<(), String> {
+ 
+     let mut ui = false;
+     let reader = BinaryReader::new()?;
++    #[cfg(windows)]
++    let setup_lock = win::lock_extraction(&app_dir_name(&reader.exe));
+     if let Some(exe) = setup(
+         reader,
+         None,
+@@ -310,7 +319,20 @@ fn main() -> Result<(), String> {
+         } else if quick_support {
+             args = vec!["--quick_support".to_owned()];
+         }
+-        execute(exe, args, ui);
++        let dir = exe.parent().map(|p| p.to_path_buf());
++        let child = execute(exe, args, ui);
++        #[cfg(windows)]
++        {
++            drop(setup_lock);
++            if plain_start {
++                if let (Some(mut child), Some(dir)) = (child, dir) {
++                    let _ = child.wait();
++                    win::cleanup_extracted_dir(&dir);
++                }
++            }
++        }
++        #[cfg(not(windows))]
++        let _ = (child, dir, plain_start);
+     }
+     Ok(())
+ }
+@@ -370,6 +392,77 @@ mod win {
+         let _allow_err = std::fs::copy(src, &format!("{}\\{}", dir.to_string_lossy(), tgt));
+     }
+ 
++    /// PiXX Fernwartung: exklusive Sperrdatei neben dem Entpackverzeichnis.
++    /// Gehalten, solange ein Starter entpackt und das Programm startet; das
++    /// Aufräumen nimmt sie ebenfalls, damit es nie ein frisch entpacktes
++    /// Verzeichnis unter einem startenden Programm wegzieht.
++    pub(super) fn lock_extraction(name: &str) -> Option<fs::File> {
++        use std::os::windows::fs::OpenOptionsExt;
++        let base = dirs::data_local_dir()?;
++        let path = base.join(format!("{}.lock", name));
++        for _ in 0..120 {
++            match fs::OpenOptions::new()
++                .read(true)
++                .write(true)
++                .create(true)
++                .share_mode(0)
++                .open(&path)
++            {
++                Ok(file) => return Some(file),
++                Err(_) => std::thread::sleep(std::time::Duration::from_millis(500)),
++            }
++        }
++        None
++    }
++
++    /// PiXX Fernwartung: Entpackverzeichnis nach dem Beenden entfernen.
++    /// Erst umbenennen (gelingt unter Windows nur, wenn keine Datei darin
++    /// mehr benutzt wird, z. B. vom erhöhten Dienst), dann löschen. Gibt nach
++    /// zehn Minuten auf; Reste früherer Läufe werden mit entfernt.
++    pub(super) fn cleanup_extracted_dir(dir: &Path) {
++        let Some(base) = dirs::data_local_dir() else {
++            return;
++        };
++        if dir.parent() != Some(base.as_path()) {
++            return;
++        }
++        let Some(name) = dir
++            .file_name()
++            .and_then(|n| n.to_str())
++            .map(|n| n.to_owned())
++        else {
++            return;
++        };
++        let trash_prefix = format!("{}.del-", name);
++        for _ in 0..200 {
++            if !dir.exists() {
++                break;
++            }
++            if let Some(lock) = lock_extraction(&name) {
++                let trash = base.join(format!("{}{}", trash_prefix, std::process::id()));
++                let renamed = fs::rename(dir, &trash).is_ok();
++                drop(lock);
++                if renamed {
++                    let _ = fs::remove_dir_all(&trash);
++                    break;
++                }
++            }
++            std::thread::sleep(std::time::Duration::from_secs(3));
++        }
++        if let Ok(entries) = fs::read_dir(&base) {
++            for entry in entries.flatten() {
++                if entry
++                    .file_name()
++                    .to_string_lossy()
++                    .starts_with(&trash_prefix)
++                {
++                    let _ = fs::remove_dir_all(entry.path());
++                }
++            }
++        }
++        let _ = fs::remove_file(base.join(format!("{}.lock", name)));
++    }
++
+     /// Check if the executable is a Quick Support version.
+     /// Note: This function must be kept in sync with `src/core_main.rs`.
+     #[inline]

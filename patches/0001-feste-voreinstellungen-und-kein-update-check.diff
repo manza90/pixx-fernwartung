@@ -1,0 +1,140 @@
+diff --git a/src/common.rs b/src/common.rs
+index b017dd1..5955af7 100644
+--- a/src/common.rs
++++ b/src/common.rs
+@@ -1186,6 +1186,11 @@ fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
+ // Because the url is always `https://api.rustdesk.com/version/latest`.
+ #[tokio::main(flavor = "current_thread")]
+ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
++    // PiXX Fernwartung: keine Update-Abfrage bei api.rustdesk.com.
++    if is_custom_client() {
++        clear_software_update_url();
++        return Ok(());
++    }
+     let (request, url) =
+         hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
+     let proxy_conf = Config::get_socks();
+@@ -2515,7 +2520,123 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
+     ThrottledInterval::new(i)
+ }
+ 
++// ---------------------------------------------------------------------------
++// PiXX Fernwartung (patches/0001): feste Voreinstellungen.
++// Wird vor UND nach dem upstream-Laden von custom.txt angewendet, damit
++// nichts von außen (custom.txt, Optionen, Dateiname) Server, Schlüssel oder
++// Verbindungsart überschreibt.
++// ---------------------------------------------------------------------------
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum PixxVariant {
++    /// PiXX-Fernwartung.exe: nur starten, Einmalkennwort, keine Installation
++    QuickSupport,
++    /// PiXX-Fernwartung-Setup.exe bzw. Installationsvorgang
++    Setup,
++    /// installiertes Programm und Dienst
++    Installed,
++}
++
++pub fn pixx_variant() -> PixxVariant {
++    #[cfg(windows)]
++    {
++        if crate::platform::is_cur_exe_the_installed() {
++            return PixxVariant::Installed;
++        }
++        // Der portable Starter (libs/portable) setzt RUSTDESK_APPNAME auf
++        // seinen eigenen Dateinamen.
++        let launcher = std::env::var(PORTABLE_APPNAME_RUNTIME_ENV_KEY)
++            .unwrap_or_default()
++            .to_lowercase();
++        if launcher.ends_with("setup.exe")
++            || launcher.ends_with("install.exe")
++            || std::env::args().any(|a| a == "--install" || a == "--silent-install")
++        {
++            return PixxVariant::Setup;
++        }
++        return PixxVariant::QuickSupport;
++    }
++    #[cfg(not(windows))]
++    PixxVariant::Installed
++}
++
++fn apply_pixx_settings() {
++    *config::APP_NAME.write().unwrap() = option_env!("PIXX_APP_NAME")
++        .unwrap_or("PiXX-Fernwartung")
++        .to_owned();
++    let variant = pixx_variant();
++    {
++        let mut o = config::OVERWRITE_SETTINGS.write().unwrap();
++        o.insert(
++            "custom-rendezvous-server".to_owned(),
++            config::RENDEZVOUS_SERVERS[0].to_owned(),
++        );
++        o.insert(
++            "relay-server".to_owned(),
++            option_env!("RELAY_SERVER").unwrap_or_default().to_owned(),
++        );
++        o.insert("key".to_owned(), config::RS_PUB_KEY.to_owned());
++        o.insert("api-server".to_owned(), "".to_owned());
++        o.insert(keys::OPTION_ALLOW_AUTO_UPDATE.to_owned(), "N".to_owned());
++        o.insert(keys::OPTION_ENABLE_LAN_DISCOVERY.to_owned(), "N".to_owned());
++        o.insert("direct-server".to_owned(), "N".to_owned());
++        if variant == PixxVariant::QuickSupport {
++            o.insert(
++                "verification-method".to_owned(),
++                "use-temporary-password".to_owned(),
++            );
++        }
++    }
++    config::OVERWRITE_LOCAL_SETTINGS
++        .write()
++        .unwrap()
++        .insert(keys::OPTION_ENABLE_CHECK_UPDATE.to_owned(), "N".to_owned());
++    {
++        let mut b = config::BUILTIN_SETTINGS.write().unwrap();
++        for k in [
++            keys::OPTION_HIDE_SERVER_SETTINGS,
++            keys::OPTION_HIDE_NETWORK_SETTINGS,
++            keys::OPTION_HIDE_PROXY_SETTINGS,
++            keys::OPTION_HIDE_WEBSOCKET_SETTINGS,
++            config::keys::OPTION_DISABLE_CHANGE_ID,
++        ] {
++            b.insert(k.to_owned(), "Y".to_owned());
++        }
++        // Kein Gerätebericht an eine API (der Server ist ein OSS-hbbs ohne API).
++        b.insert(
++            config::keys::OPTION_REGISTER_DEVICE.to_owned(),
++            "N".to_owned(),
++        );
++        if variant == PixxVariant::QuickSupport {
++            b.insert(
++                config::keys::OPTION_DISABLE_CHANGE_PERMANENT_PASSWORD.to_owned(),
++                "Y".to_owned(),
++            );
++        }
++    }
++    {
++        let mut h = config::HARD_SETTINGS.write().unwrap();
++        h.insert("conn-type".to_owned(), "incoming".to_owned());
++        h.insert("disable-ab".to_owned(), "Y".to_owned());
++        h.insert("disable-account".to_owned(), "Y".to_owned());
++        h.insert("disable-tcp-listen".to_owned(), "Y".to_owned());
++        if variant == PixxVariant::QuickSupport {
++            h.insert("disable-installation".to_owned(), "Y".to_owned());
++            h.insert("disable-settings".to_owned(), "Y".to_owned());
++        } else {
++            h.remove("disable-installation");
++            h.remove("disable-settings");
++        }
++    }
++}
++
+ pub fn load_custom_client() {
++    apply_pixx_settings();
++    load_custom_client_upstream();
++    apply_pixx_settings();
++}
++
++fn load_custom_client_upstream() {
+     #[cfg(debug_assertions)]
+     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
+         read_custom_client(data.trim());

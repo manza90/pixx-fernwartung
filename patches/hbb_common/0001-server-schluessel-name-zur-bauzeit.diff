@@ -1,0 +1,34 @@
+diff --git a/src/config.rs b/src/config.rs
+index 3a84920..d095adf 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -68,7 +68,9 @@ lazy_static::lazy_static! {
+     static ref ONLINE: Mutex<HashMap<String, i64>> = Default::default();
+     pub static ref PROD_RENDEZVOUS_SERVER: RwLock<String> = RwLock::new("".to_owned());
+     pub static ref EXE_RENDEZVOUS_SERVER: RwLock<String> = Default::default();
+-    pub static ref APP_NAME: RwLock<String> = RwLock::new("RustDesk".to_owned());
++    // PiXX Fernwartung: Programmname zur Bauzeit (PIXX_APP_NAME), damit Pfade,
++    // Dienstname und Registry schon vor load_custom_client() stimmen.
++    pub static ref APP_NAME: RwLock<String> = RwLock::new(option_env!("PIXX_APP_NAME").unwrap_or("RustDesk").to_owned());
+     static ref KEY_PAIR: Mutex<Option<KeyPair>> = Default::default();
+     static ref USER_DEFAULT_CONFIG: RwLock<(UserDefaultConfig, Instant)> = RwLock::new((UserDefaultConfig::load(), Instant::now()));
+     pub static ref NEW_STORED_PEER_CONFIG: Mutex<HashSet<String>> = Default::default();
+@@ -113,8 +115,16 @@ const CHARS: &[char] = &[
+     'm', 'n', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+ ];
+ 
+-pub const RENDEZVOUS_SERVERS: &[&str] = &["rs-ny.rustdesk.com"];
+-pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
++// PiXX Fernwartung: Server und öffentlicher Schlüssel kommen zur Bauzeit aus der
++// Umgebung (GitHub-Variable RENDEZVOUS_SERVER, Secret RS_PUB_KEY).
++pub const RENDEZVOUS_SERVERS: &[&str] = &[match option_env!("RENDEZVOUS_SERVER") {
++    Some(server) => server,
++    None => "rs-ny.rustdesk.com",
++}];
++pub const RS_PUB_KEY: &str = match option_env!("RS_PUB_KEY") {
++    Some(key) => key,
++    None => "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=",
++};
+ 
+ pub const RENDEZVOUS_PORT: i32 = 21116;
+ pub const RELAY_PORT: i32 = 21117;

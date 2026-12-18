@@ -1,0 +1,9 @@
+# Arbeitsordner
+/work/
+/tmp/
+__pycache__/
+*.pyc
+# niemals einchecken
+*.pfx
+*.p12
+.env
