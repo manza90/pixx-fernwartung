@@ -150,10 +150,51 @@ Prüfung, dass ein Zeitstempel vorhanden ist – sonst bricht der Bau ab.
 
 | `SIGN_PROVIDER` | Anbieter |
 |---|---|
-| `azure` | Azure Trusted Signing / Artifact Signing (`azure/trusted-signing-action`) |
+| leer oder `selfsigned` | **Vorgabe (erster Schritt):** selbstsigniertes Zertifikat „PiXX Media“ (`signtool`), siehe unten |
+| `azure` | **Ziel:** Azure Trusted Signing / Artifact Signing (`azure/trusted-signing-action`) |
 | `sslcom` | SSL.com eSigner (Cloud-Schlüssel, `sslcom/esigner-codesign`) |
 | `pfx` | klassisches Zertifikat als PFX-Datei (`signtool`) |
-| leer | **unsigniert** – der Bau läuft, der Release-Text trägt eine deutliche Warnung. So nicht an Kunden geben. |
+| `none` | **unsigniert** – der Bau läuft, der Release-Text trägt eine deutliche Warnung. So nicht an Kunden geben. |
+
+**Selbstsigniert (Vorgabe, solange nichts anderes gesetzt ist)**
+
+> **Wichtig:** Eine selbstsignierte Signatur macht die Programme für Kunden
+> **nicht** vertrauenswürdig. Windows zeigt weiterhin „Unbekannter
+> Herausgeber“ und die SmartScreen-Warnung („Der Computer wurde durch Windows
+> geschützt“). Nur auf Rechnern, auf denen das öffentliche Zertifikat
+> `PiXX-Media-Codesignatur.cer` als vertrauenswürdig importiert wurde,
+> erscheint „PiXX Media“ als Herausgeber. Das ist **nur für eigene Rechner**
+> sinnvoll (Test, eigene Arbeitsplätze) – Kunden sollen kein Stammzertifikat
+> importieren. Für Kunden: Azure (unten).
+
+- Zertifikat: `CN=PiXX Media, O=PiXX Media, L=Aschau am Inn, C=DE`,
+  erweiterte Schlüsselverwendung Codesignatur, RSA 3072, SHA-256, 5 Jahre;
+  Signatur mit `signtool` und RFC-3161-Zeitstempel (`SIGN_TIMESTAMP_URL`,
+  Vorgabe `http://timestamp.digicert.com`).
+- **Ohne Secrets** erzeugt jeder Bau ein neues Zertifikat
+  (`New-SelfSignedCertificate`). Jede Version hat dann ein anderes
+  Zertifikat; ein einmal importiertes `.cer` gilt nur für diesen Bau.
+- **Dauerhaft dasselbe Zertifikat** (empfohlen, wenn eigene Rechner ihm
+  trauen sollen): einmalig auf einem Windows-Rechner
+  `pwsh -File tools/make-selfsigned-cert.ps1 -OutDir C:\Tresor\pixx`
+  ausführen und die Secrets `SELFSIGNED_PFX_BASE64` (Inhalt der
+  `.pfx.b64`-Datei) und `SELFSIGNED_PFX_PASSWORD` setzen. Die `.pfx` gehört
+  nie ins Repository.
+- Das öffentliche Zertifikat liegt jedem Release als
+  `PiXX-Media-Codesignatur.cer` bei (auch in `SHA256SUMS`). Import auf einem
+  eigenen Rechner (als Administrator):
+
+  ```powershell
+  Import-Certificate -FilePath .\PiXX-Media-Codesignatur.cer -CertStoreLocation Cert:\LocalMachine\Root
+  Import-Certificate -FilePath .\PiXX-Media-Codesignatur.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
+  ```
+
+  Wieder entfernen: `certlm.msc` → beide Speicher → „PiXX Media“ löschen.
+
+**Umstieg auf Azure:** nur die Variable `SIGN_PROVIDER=azure` und die
+Azure-Secrets/-Variablen (Schritte unten) setzen und neu bauen – am Workflow
+ist nichts zu ändern. Die Selbstsignatur-Secrets können danach gelöscht
+werden; das `.cer` entfällt im Release automatisch.
 
 **Azure Trusted Signing** (für Unternehmen mit Sitz in u. a. der EU; Stand der
 Anbieter-Bedingungen vor Abschluss prüfen):
@@ -202,7 +243,8 @@ noch auf Hardware/Cloud, dann `azure` oder `sslcom` nehmen):
    ```
 
 3. Der Workflow „Windows bauen“ läuft (ca. 1,5–3 Stunden, vcpkg/ffmpeg ohne
-   Cache), signiert und legt das Release mit den vier Dateien an. Es wird als
+   Cache), signiert und legt das Release mit den vier Dateien an
+   (bei Selbstsignatur zusätzlich `PiXX-Media-Codesignatur.cer`). Es wird als
    „Latest“ geführt, damit `…/releases/latest/download/<Name>` darauf zeigt.
 4. In NextHost unter Kundenprogramme „Eigene Programme laden“ anstoßen (der
    Abgleich holt neue Fassungen nicht von selbst).

@@ -1,15 +1,15 @@
 name: "PiXX: Windows-Dateien signieren"
 description: >
   Signiert .exe/.dll/.msi mit dem per Repository-Variable SIGN_PROVIDER
-  gewählten Anbieter (azure | sslcom | pfx | leer = unsigniert), immer mit
+  gewählten Anbieter (selfsigned | azure | sslcom | pfx | none), immer mit
   RFC-3161-Zeitstempel, und prüft danach mit "signtool verify /pa".
   Austauschbar: der Bau-Workflow ruft nur diese Action auf.
 
 inputs:
   provider:
-    description: "azure | sslcom | pfx | leer (= nicht signieren)"
+    description: "selfsigned | azure | sslcom | pfx | none bzw. leer (= nicht signieren)"
     required: false
-    default: ""
+    default: "selfsigned"
   paths:
     description: "Dateien oder Ordner (rekursiv), je Zeile eine Angabe, relativ zum Arbeitsverzeichnis"
     required: true
@@ -45,8 +45,11 @@ inputs:
   # --- pfx (klassisches Zertifikat, signtool)
   pfx-base64: { required: false, default: "" }
   pfx-password: { required: false, default: "" }
+  # --- selfsigned (eigenes Zertifikat „CN=PiXX Media …“; ohne Secret: nur für diesen Lauf erzeugt)
+  selfsigned-pfx-base64: { required: false, default: "" }
+  selfsigned-pfx-password: { required: false, default: "" }
   timestamp-url:
-    description: "RFC-3161-Zeitstempeldienst für pfx (azure und sslcom bringen ihren eigenen mit)"
+    description: "RFC-3161-Zeitstempeldienst für pfx/selfsigned (azure und sslcom bringen ihren eigenen mit)"
     required: false
     default: "http://timestamp.digicert.com"
 
@@ -54,6 +57,12 @@ outputs:
   signed:
     description: "true, wenn signiert wurde"
     value: ${{ steps.collect.outputs.signed }}
+  provider:
+    description: "tatsächlich benutzter Anbieter (none, selfsigned, azure, sslcom, pfx)"
+    value: ${{ steps.collect.outputs.provider }}
+  certificate:
+    description: "selfsigned: Pfad zum öffentlichen Zertifikat (.cer), sonst leer"
+    value: ${{ steps.selfsigned.outputs.cer }}
 
 runs:
   using: composite
@@ -69,8 +78,9 @@ runs:
       run: |
         $ErrorActionPreference = 'Stop'
         $provider = "$env:PROVIDER".Trim().ToLowerInvariant()
-        if ($provider -notin @('', 'azure', 'sslcom', 'pfx')) {
-          throw "Unbekannter SIGN_PROVIDER '$provider' (erlaubt: azure, sslcom, pfx oder leer)."
+        if ($provider -eq '') { $provider = 'none' }
+        if ($provider -notin @('none', 'selfsigned', 'azure', 'sslcom', 'pfx')) {
+          throw "Unbekannter SIGN_PROVIDER '$provider' (erlaubt: selfsigned, azure, sslcom, pfx, none)."
         }
         $files = New-Object System.Collections.Generic.List[string]
         foreach ($line in ("$env:PATHS" -split "`r?`n")) {
@@ -93,14 +103,17 @@ runs:
         "list=$list" >> $env:GITHUB_OUTPUT
         "count=$($files.Count)" >> $env:GITHUB_OUTPUT
         "provider=$provider" >> $env:GITHUB_OUTPUT
-        "signed=$(if ($provider) { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
+        "signed=$(if ($provider -ne 'none') { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
         # Mehrzeilige Ausgabe für die Azure-Action
         $delim = "EOF_" + [guid]::NewGuid().ToString('N')
         "files<<$delim" >> $env:GITHUB_OUTPUT
         $files | ForEach-Object { $_ >> $env:GITHUB_OUTPUT }
         $delim >> $env:GITHUB_OUTPUT
-        if (-not $provider) {
-          Write-Host "::warning title=Unsigniert::SIGN_PROVIDER ist leer – $($files.Count) Datei(en) bleiben UNSIGNIERT."
+        if ($provider -eq 'none') {
+          Write-Host "::warning title=Unsigniert::SIGN_PROVIDER=none – $($files.Count) Datei(en) bleiben UNSIGNIERT."
+        }
+        if ($provider -eq 'selfsigned') {
+          Write-Host "::warning title=Selbstsigniert::Selbstsigniertes Zertifikat – Windows zeigt weiterhin 'Unbekannter Herausgeber'/SmartScreen."
         }
 
     # ------------------------------------------------------------ azure
@@ -180,19 +193,71 @@ runs:
           Copy-Item -LiteralPath $signed -Destination $m.path -Force
         }
 
-    # ------------------------------------------------------------ pfx
-    - name: Signieren (PFX mit signtool)
-      if: steps.collect.outputs.provider == 'pfx'
+    # ------------------------------------------------------------ selfsigned
+    - name: Selbstsigniertes Zertifikat bereitstellen
+      if: steps.collect.outputs.provider == 'selfsigned'
+      id: selfsigned
+      shell: pwsh
+      env:
+        SS_PFX_BASE64: ${{ inputs.selfsigned-pfx-base64 }}
+        SS_PFX_PASSWORD: ${{ inputs.selfsigned-pfx-password }}
+      run: |
+        # Ein Zertifikat je Lauf: der zweite Aufruf (äußere Dateien) nimmt
+        # dasselbe wie der erste (innere exe/dll).
+        $ErrorActionPreference = 'Stop'
+        $dir = Join-Path $env:RUNNER_TEMP 'selfsigned'
+        $pfx = Join-Path $dir 'selfsigned.pfx'
+        $pwFile = Join-Path $dir 'password.txt'
+        $cer = Join-Path $dir 'PiXX-Media-Codesignatur.cer'
+        if (-not (Test-Path -LiteralPath $pfx)) {
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          if ($env:SS_PFX_BASE64) {
+            Write-Host "Zertifikat aus Secret SELFSIGNED_PFX_BASE64."
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SS_PFX_BASE64))
+            $password = "$env:SS_PFX_PASSWORD"
+          } else {
+            Write-Host "::warning title=Selbstsigniert::Kein Secret SELFSIGNED_PFX_BASE64 – Zertifikat wird nur für diesen Lauf erzeugt (jede Version trägt ein anderes)."
+            $cert = New-SelfSignedCertificate -Type CodeSigningCert `
+              -Subject 'CN=PiXX Media, O=PiXX Media, L=Aschau am Inn, C=DE' `
+              -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 `
+              -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(5) `
+              -CertStoreLocation 'Cert:\CurrentUser\My'
+            $password = [guid]::NewGuid().ToString('N')
+            $secure = ConvertTo-SecureString -String $password -Force -AsPlainText
+            Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $secure | Out-Null
+            Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
+          }
+          Set-Content -LiteralPath $pwFile -Value $password -NoNewline -Encoding utf8
+          $x509 = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfx, $password)
+          [IO.File]::WriteAllBytes($cer, $x509.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+          Write-Host "Zertifikat: $($x509.Subject), gültig bis $($x509.NotAfter), SHA-1 $($x509.Thumbprint)"
+        }
+        $password = Get-Content -LiteralPath $pwFile -Raw
+        "::add-mask::$password" | Write-Host
+        "pfx=$pfx" >> $env:GITHUB_OUTPUT
+        "cer=$cer" >> $env:GITHUB_OUTPUT
+        "password_file=$pwFile" >> $env:GITHUB_OUTPUT
+
+    # ------------------------------------------------------------ pfx / selfsigned
+    - name: Signieren (signtool mit PFX)
+      if: steps.collect.outputs.provider == 'pfx' || steps.collect.outputs.provider == 'selfsigned'
       shell: pwsh
       env:
         LIST: ${{ steps.collect.outputs.list }}
+        PROVIDER: ${{ steps.collect.outputs.provider }}
         PFX_BASE64: ${{ inputs.pfx-base64 }}
         PFX_PASSWORD: ${{ inputs.pfx-password }}
+        SS_PFX: ${{ steps.selfsigned.outputs.pfx }}
+        SS_PW_FILE: ${{ steps.selfsigned.outputs.password_file }}
         TS_URL: ${{ inputs.timestamp-url }}
         DESC: ${{ inputs.description }}
         DESC_URL: ${{ inputs.description-url }}
       run: |
         $ErrorActionPreference = 'Stop'
+        if ($env:PROVIDER -eq 'selfsigned') {
+          $env:PFX_BASE64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($env:SS_PFX))
+          $env:PFX_PASSWORD = Get-Content -LiteralPath $env:SS_PW_FILE -Raw
+        }
         if (-not $env:PFX_BASE64) { throw "Secret SIGN_PFX_BASE64 fehlt." }
         $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
         if (-not $signtool) { throw "signtool.exe nicht gefunden." }
@@ -209,12 +274,20 @@ runs:
 
     # ------------------------------------------------------------ Prüfung
     - name: Signaturen prüfen (signtool verify /pa, Zeitstempel)
-      if: steps.collect.outputs.provider != ''
+      if: steps.collect.outputs.provider != 'none'
       shell: pwsh
       env:
         LIST: ${{ steps.collect.outputs.list }}
+        PROVIDER: ${{ steps.collect.outputs.provider }}
+        SS_CER: ${{ steps.selfsigned.outputs.cer }}
       run: |
         $ErrorActionPreference = 'Stop'
+        if ($env:PROVIDER -eq 'selfsigned') {
+          # Nur auf diesem Runner: dem eigenen Zertifikat vertrauen, damit
+          # "verify /pa" die Signatur und den Zeitstempel echt prüft.
+          Import-Certificate -FilePath $env:SS_CER -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
+          Import-Certificate -FilePath $env:SS_CER -CertStoreLocation 'Cert:\LocalMachine\TrustedPublisher' | Out-Null
+        }
         $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
         if (-not $signtool) { throw "signtool.exe nicht gefunden." }
         $bad = 0

@@ -51,6 +51,8 @@ env:
   ASSET_QUICK: "PiXX-Fernwartung.exe"
   ASSET_SETUP_EXE: "PiXX-Fernwartung-Setup.exe"
   ASSET_SETUP_MSI: "PiXX-Fernwartung-Setup.msi"
+  # nur bei SIGN_PROVIDER=selfsigned: öffentlicher Teil des Zertifikats
+  ASSET_CERT: "PiXX-Media-Codesignatur.cer"
 
 jobs:
   # ------------------------------------------------------------------ Bridge
@@ -150,8 +152,6 @@ jobs:
     name: Windows x64 bauen und signieren
     needs: [bridge, topmost]
     runs-on: windows-2022
-    env:
-      SIGN_PROVIDER: ${{ vars.SIGN_PROVIDER }}
     steps:
       - name: RustDesk ${{ env.RUSTDESK_TAG }} auschecken
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -318,7 +318,7 @@ jobs:
         uses: ./pixx/.github/actions/sign
         with:
           name: inner
-          provider: ${{ vars.SIGN_PROVIDER }}
+          provider: ${{ vars.SIGN_PROVIDER || 'selfsigned' }}
           paths: rustdesk
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -332,6 +332,8 @@ jobs:
           es-totp-secret: ${{ secrets.ES_TOTP_SECRET }}
           pfx-base64: ${{ secrets.SIGN_PFX_BASE64 }}
           pfx-password: ${{ secrets.SIGN_PFX_PASSWORD }}
+          selfsigned-pfx-base64: ${{ secrets.SELFSIGNED_PFX_BASE64 }}
+          selfsigned-pfx-password: ${{ secrets.SELFSIGNED_PFX_PASSWORD }}
           timestamp-url: ${{ vars.SIGN_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
 
       # ---------------------------------------------- Schnellhilfe + Setup.exe
@@ -378,7 +380,7 @@ jobs:
         uses: ./pixx/.github/actions/sign
         with:
           name: outer
-          provider: ${{ vars.SIGN_PROVIDER }}
+          provider: ${{ vars.SIGN_PROVIDER || 'selfsigned' }}
           paths: SignOutput
           exclude: ""
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -393,11 +395,21 @@ jobs:
           es-totp-secret: ${{ secrets.ES_TOTP_SECRET }}
           pfx-base64: ${{ secrets.SIGN_PFX_BASE64 }}
           pfx-password: ${{ secrets.SIGN_PFX_PASSWORD }}
+          selfsigned-pfx-base64: ${{ secrets.SELFSIGNED_PFX_BASE64 }}
+          selfsigned-pfx-password: ${{ secrets.SELFSIGNED_PFX_PASSWORD }}
           timestamp-url: ${{ vars.SIGN_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
 
       - name: Signaturstand vermerken
         shell: bash
-        run: echo "${{ steps.sign_outer.outputs.signed }}" > SignOutput/.signed
+        env:
+          PROVIDER: ${{ steps.sign_outer.outputs.provider }}
+          CER: ${{ steps.sign_outer.outputs.certificate }}
+        run: |
+          set -euo pipefail
+          echo "$PROVIDER" > SignOutput/.signed
+          if [ "$PROVIDER" = "selfsigned" ] && [ -n "$CER" ]; then
+            cp "$CER" "SignOutput/${ASSET_CERT}"
+          fi
 
       - name: Ergebnis hochladen
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -407,6 +419,7 @@ jobs:
             SignOutput/${{ env.ASSET_QUICK }}
             SignOutput/${{ env.ASSET_SETUP_EXE }}
             SignOutput/${{ env.ASSET_SETUP_MSI }}
+            SignOutput/${{ env.ASSET_CERT }}
             SignOutput/.signed
           include-hidden-files: true
           if-no-files-found: error
@@ -434,18 +447,28 @@ jobs:
         run: |
           set -euo pipefail
           cd out
-          signed="$(cat .signed 2>/dev/null || echo false)"
+          provider="$(cat .signed 2>/dev/null || echo none)"
           rm -f .signed
-          sha256sum "$ASSET_QUICK" "$ASSET_SETUP_EXE" "$ASSET_SETUP_MSI" > SHA256SUMS
+          files=("$ASSET_QUICK" "$ASSET_SETUP_EXE" "$ASSET_SETUP_MSI")
+          if [ -f "$ASSET_CERT" ]; then files+=("$ASSET_CERT"); fi
+          sha256sum "${files[@]}" > SHA256SUMS
           cat SHA256SUMS
           {
             echo "## PiXX Fernwartung ${TAG} (RustDesk ${RUSTDESK_TAG})"
             echo
-            if [ "$signed" != "true" ]; then
+            if [ "$provider" = "none" ]; then
               echo "> [!WARNING]"
               echo "> **UNSIGNIERT.** Diese Programme tragen keine Code-Signatur. Windows SmartScreen und"
               echo "> Virenscanner warnen bzw. blockieren. Nicht an Kunden verteilen, bevor ein"
               echo "> Signaturanbieter eingerichtet ist (Repository-Variable SIGN_PROVIDER, siehe README)."
+              echo
+            elif [ "$provider" = "selfsigned" ]; then
+              echo "> [!WARNING]"
+              echo "> **SELBSTSIGNIERT** (Zertifikat „CN=PiXX Media, O=PiXX Media, L=Aschau am Inn, C=DE“, mit Zeitstempel)."
+              echo "> Windows zeigt trotzdem **„Unbekannter Herausgeber“** und die SmartScreen-Warnung – außer"
+              echo "> \`${ASSET_CERT}\` ist auf dem Rechner als vertrauenswürdig importiert (sinnvoll nur für eigene"
+              echo "> Rechner, **nicht für Kunden**). Für Kunden: Umstieg auf Azure Trusted Signing"
+              echo "> (Variable SIGN_PROVIDER=azure und die Azure-Secrets setzen, neu bauen – mehr ist nicht nötig)."
               echo
             else
               echo "Alle Dateien und alle enthaltenen eigenen exe/dll sind signiert (Authenticode, SHA-256, RFC-3161-Zeitstempel)."
@@ -456,6 +479,9 @@ jobs:
             echo "| \`${ASSET_QUICK}\` | Schnellhilfe: nur starten, keine Installation, ID + Einmalkennwort |"
             echo "| \`${ASSET_SETUP_EXE}\` | Dauerhafte Installation mit Dienst (unbeaufsichtigter Zugriff, eigenes Kennwort) |"
             echo "| \`${ASSET_SETUP_MSI}\` | dasselbe als MSI (für Verteilung per Gruppenrichtlinie/Intune; \`msiexec /i ... /qn\`) |"
+            if [ -f "$ASSET_CERT" ]; then
+              echo "| \`${ASSET_CERT}\` | öffentlicher Teil des selbstsignierten Zertifikats (nur zum Import auf eigenen Rechnern) |"
+            fi
             echo "| \`SHA256SUMS\` | SHA-256-Prüfsummen |"
             echo
             echo "Feste Adresse der jeweils neuesten Fassung: \`https://github.com/${REPO}/releases/latest/download/<Dateiname>\`"
@@ -476,4 +502,5 @@ jobs:
             out/${{ env.ASSET_QUICK }}
             out/${{ env.ASSET_SETUP_EXE }}
             out/${{ env.ASSET_SETUP_MSI }}
+            out/${{ env.ASSET_CERT }}
             out/SHA256SUMS
