@@ -242,6 +242,12 @@ noch auf Hardware/Cloud, dann `azure` oder `sslcom` nehmen):
 
 ## Version veröffentlichen
 
+**Automatisch:** Jeder Push auf `main`, der `patches/`, `branding/`,
+`server.env` oder `.github/` ändert, baut und veröffentlicht ein Release
+`v<RustDesk-Version>-<Laufnummer>` (z. B. `v1.5.5-3`).
+
+Von Hand mit eigenem Tag:
+
 1. Änderungen auf `main` committen.
 2. Tag setzen und pushen – Schema `v<RustDesk-Version>-<Nummer>`:
 

@@ -16,6 +16,14 @@ name: Windows bauen
 on:
   push:
     tags: ["v*"]
+    # Jede Änderung am Programm auf main baut und veröffentlicht automatisch
+    # (Release-Tag v<VERSION>-<Laufnummer>, siehe Job release).
+    branches: [main]
+    paths:
+      - "patches/**"
+      - "branding/**"
+      - "server.env"
+      - ".github/**"
   workflow_dispatch:
     inputs:
       release_tag:
@@ -436,7 +444,7 @@ jobs:
   release:
     name: Release veröffentlichen
     needs: [windows]
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || inputs.release_tag != ''
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -450,7 +458,7 @@ jobs:
       - name: Prüfsummen und Release-Text
         id: notes
         env:
-          TAG: ${{ inputs.release_tag || github.ref_name }}
+          TAG: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || format('v{0}-{1}', env.VERSION, github.run_number) }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -503,6 +511,7 @@ jobs:
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         with:
           tag_name: ${{ steps.notes.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: PiXX Fernwartung ${{ steps.notes.outputs.tag }}
           body_path: release-notes.md
           prerelease: false
