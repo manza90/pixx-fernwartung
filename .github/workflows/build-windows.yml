@@ -226,22 +226,28 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      # Flutter selbst holen (fester Tag): flutter-action meldete Erfolg, aber
+      # unter FLUTTER_ROOT lag kein flutter ("flutter is not recognized")
       - name: Flutter installieren
-        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
-        with:
-          channel: "stable"
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          architecture: x64
-
-      # flutter-action setzt FLUTTER_ROOT, der Pfad fehlte im Lauf aber
-      # ("flutter is not recognized") – hier ausdrücklich eintragen
-      - name: Flutter in den Suchpfad
         shell: pwsh
         run: |
-          if (-not $env:FLUTTER_ROOT) { throw 'FLUTTER_ROOT fehlt' }
-          "$env:FLUTTER_ROOT\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          "$env:FLUTTER_ROOT\bin\cache\dart-sdk\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          "$env:PUB_CACHE\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $root = "C:\flutter-sdk"
+          git clone --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git $root
+          if ($LASTEXITCODE -ne 0) { throw "git clone flutter fehlgeschlagen" }
+          if (-not (Test-Path "$root\bin\flutter.bat")) { throw "flutter.bat fehlt unter $root" }
+          git config --global --add safe.directory '*'
+          "FLUTTER_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PUB_CACHE=$root\.pub-cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$root\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$root\bin\cache\dart-sdk\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$root\.pub-cache\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Flutter prüfen
+        shell: pwsh
+        run: |
+          Get-Command flutter | Format-List Source
+          flutter --version
+          if ($LASTEXITCODE -ne 0) { throw "flutter startet nicht" }
 
       # https://github.com/flutter/flutter/issues/155685 – wie upstream (x64)
       - name: Flutter-Engine von RustDesk einsetzen
@@ -251,7 +257,9 @@ jobs:
           Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
           if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
           Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
-          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+          $engine = Join-Path $env:FLUTTER_ROOT 'bin/cache/artifacts/engine/windows-x64-release'
+          if (-not (Test-Path $engine)) { throw "Engine-Ordner fehlt: $engine" }
+          mv -Force windows-x64-release/* $engine/
 
       - name: Flutter patchen
         shell: bash
