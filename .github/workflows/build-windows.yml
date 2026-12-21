@@ -170,13 +170,19 @@ jobs:
       - name: Server-Angaben prüfen
         shell: bash
         env:
-          RS_PUB_KEY: ${{ secrets.RS_PUB_KEY }}
-          RENDEZVOUS_SERVER: ${{ vars.RENDEZVOUS_SERVER || 'fernwartung.pixx-media.de' }}
-          RELAY_SERVER: ${{ vars.RELAY_SERVER }}
+          SECRET_RS_PUB_KEY: ${{ secrets.RS_PUB_KEY }}
+          VAR_RENDEZVOUS_SERVER: ${{ vars.RENDEZVOUS_SERVER }}
+          VAR_RELAY_SERVER: ${{ vars.RELAY_SERVER }}
         run: |
           set -euo pipefail
+          # Vorrang: Secret/Variablen, sonst pixx/server.env (öffentliche Angaben)
+          file_val() { sed -n "s/^$1=//p" pixx/server.env | tr -d '\r' | head -n 1; }
+          RS_PUB_KEY="${SECRET_RS_PUB_KEY:-$(file_val RS_PUB_KEY)}"
+          RENDEZVOUS_SERVER="${VAR_RENDEZVOUS_SERVER:-$(file_val RENDEZVOUS_SERVER)}"
+          RENDEZVOUS_SERVER="${RENDEZVOUS_SERVER:-fernwartung.pixx-media.de}"
+          RELAY_SERVER="${VAR_RELAY_SERVER:-$(file_val RELAY_SERVER)}"
           if [ -z "$RS_PUB_KEY" ]; then
-            echo "::error::Secret RS_PUB_KEY fehlt (öffentlicher Schlüssel des Fernwartungsservers, id_ed25519.pub)."
+            echo "::error::RS_PUB_KEY fehlt (Secret oder server.env: öffentlicher Schlüssel des Fernwartungsservers, id_ed25519.pub)."
             exit 1
           fi
           if ! printf '%s' "$RS_PUB_KEY" | grep -Eq '^[A-Za-z0-9+/]{43}=$'; then
@@ -191,6 +197,11 @@ jobs:
             echo "::error::RELAY_SERVER ungültig: $RELAY_SERVER"; exit 1
           fi
           echo "Server: $RENDEZVOUS_SERVER  Relay: ${RELAY_SERVER:-(vom Server)}"
+          {
+            echo "RS_PUB_KEY=$RS_PUB_KEY"
+            echo "RENDEZVOUS_SERVER=$RENDEZVOUS_SERVER"
+            echo "RELAY_SERVER=$RELAY_SERVER"
+          } >> "$GITHUB_ENV"
 
       - name: Patches anwenden
         shell: bash
@@ -264,11 +275,8 @@ jobs:
             exit 1
           fi
 
+      # RS_PUB_KEY, RENDEZVOUS_SERVER, RELAY_SERVER kommen aus "Server-Angaben prüfen" (GITHUB_ENV)
       - name: Bauen
-        env:
-          RS_PUB_KEY: ${{ secrets.RS_PUB_KEY }}
-          RENDEZVOUS_SERVER: ${{ vars.RENDEZVOUS_SERVER || 'fernwartung.pixx-media.de' }}
-          RELAY_SERVER: ${{ vars.RELAY_SERVER }}
         run: |
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
           mv ./flutter/build/windows/x64/runner/Release ./rustdesk

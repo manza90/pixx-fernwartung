@@ -128,6 +128,14 @@ Einstellungen → *Secrets and variables* → *Actions*.
 
 ### Server
 
+**Ohne Einrichtung:** Hostname, Relais und öffentlicher Schlüssel stehen in
+[`server.env`](server.env) (öffentliche Angaben, nicht geheim). Der Bau nimmt
+sie, solange weder Secret noch Variablen gesetzt sind. Wird der
+Serverschlüssel in NextHost neu erzeugt, `RS_PUB_KEY` dort anpassen und eine
+neue Version taggen.
+
+Optional (Vorrang vor `server.env`):
+
 | Art | Name | Wert |
 |---|---|---|
 | Secret | `RS_PUB_KEY` | öffentlicher Schlüssel des Fernwartungsservers (Inhalt von `id_ed25519.pub`, 44 Zeichen). In NextHost: Server → Fernwartungsserver → „Öffentlicher Schlüssel“ kopieren. |
